@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.14 — 2026-12-07
+
+- **Device verification works again (#2)**: around 2026-11-28 Ecovacs changed its login. The old device verification (`sendEmailVerifyCode` with `EMAIL_VERIFY_DEVICE`, then `verifyDevice`) now fails with "0003 Parameter error", so new installations could not log in (mrbungle64/ecovacs-deebot.js#610). The plugin now uses the new flow of the Ecovacs app: `login2` with the encrypted e-mail and password; for a new device Ecovacs answers `HIGH_RISK`, the plugin requests an e-mailed code (`EMAIL_LOGIN_RISK_CHECK`) and confirms it with `loginByRiskVerify`. The pending request is kept in `~/.matterbridge/ecovacs-verify-pending.json` across the restart, the code is valid for 24 hours, and the verified identity is saved for later logins. Tested live: login of a new device, e-mailed code, verification, device list, and a second login without a code. China keeps the old login. Already verified installations are not affected.
+
 ## 0.2.13 — 2026-11-19
 
 - **Fix for the 0.2.12 map check**: the plugin never got the robot's map ID, because it read the map list from the wrong field of the `Maps` event (`mapData` instead of `maps`), so the check gave up after a minute and kept the old rooms. It now takes the map ID from `CurrentMapMID`, which the robot sends first, or from `Maps.maps`. The raw `CachedMapInfo` and `MapSet` messages are logged once to help with other models.

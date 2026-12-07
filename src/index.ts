@@ -132,6 +132,7 @@ import * as path                                             from 'path';
 
 const require = createRequire(import.meta.url);
 const ecovacsDeebot = require('ecovacs-deebot') as Record<string, any>;
+import { login2, requestRiskCode, verifyRiskCode, LoginRiskCheckRequired } from './ecovacs-login.js';
 const nodeMachineId = require('node-machine-id') as Record<string, any>;
 const EcoVacsAPI = ecovacsDeebot['EcoVacsAPI'];
 
@@ -316,19 +317,14 @@ export function reconcileRooms(config: RoomConfig[], storedMapId: string | undef
 /** Re-read the robot map this often, so a re-mapped house is picked up without a restart. */
 const MAP_CHECK_MS = 6 * 60 * 60 * 1000;
 
-/** Ecovacs login code 1013: this device ID must be verified with a code e-mailed to the account. */
-function isDeviceVerificationRequired(e: any): boolean {
-  return e?.name === 'DeviceVerificationRequired' || String(e?.code) === '1013';
-}
-/** Ecovacs verification code 1012: the code is invalid or expired. */
-function isInvalidVerificationCode(e: any): boolean {
-  return e?.name === 'InvalidVerificationCode' || String(e?.code) === '1012';
-}
 /** Thrown after a verification code has been e-mailed: waiting for the user, never retried. */
 class VerificationPending extends Error {
   constructor(msg: string) { super(msg); this.name = 'VerificationPending'; }
 }
 const VERIFICATION_RESEND_MS = 15 * 60_000;
+/** An e-mailed login risk-check code stays valid 24 h; keep the pending ticket a bit less. */
+const VERIFICATION_PENDING_MAX_MS = 20 * 60 * 60_000;
+interface PendingVerification { email: string; deviceId: string; riskTicket: string; verifyId: string; requestedAt: number; }
 
 // ── EcovacsDevice ─────────────────────────────────────────────────────────────
 
@@ -1432,51 +1428,92 @@ class EcovacsPlatform extends MatterbridgeDynamicPlatform {
       }, delay);
     };
 
-    // Device verification (Ecovacs login code 1013). Ecovacs e-mails a code to the account; the
-    // user enters it in the plugin config (verificationCode) and restarts. Once verified, this
-    // device ID logs in with email/password as usual (the ID is the stable machine ID).
-    let lastCodeRequest = 0;
+    // Device verification. Since 2026-11-28 Ecovacs answers the password login (login2) of an
+    // unknown device with HIGH_RISK and wants a code e-mailed to the account (login risk check).
+    // The user enters the code in the plugin config (verificationCode) and restarts; the ticket
+    // and verifyId of that request are kept in ecovacs-verify-pending.json until then.
+    // China keeps the old login (user/loginCheckMobile), like the Home Assistant fix.
+    const pendingFile = path.join(process.env.HOME ?? '', '.matterbridge', 'ecovacs-verify-pending.json');
+    const readPending = (): PendingVerification | null => {
+      try {
+        const p = JSON.parse(fs.readFileSync(pendingFile, 'utf8')) as PendingVerification;
+        if (p.email === cfg.email && p.deviceId === deviceId && p.riskTicket && p.verifyId &&
+            Date.now() - Number(p.requestedAt) < VERIFICATION_PENDING_MAX_MS) return p;
+      } catch { /* none */ }
+      return null;
+    };
+    const clearPending = (): void => { try { fs.unlinkSync(pendingFile); } catch { /* none */ } };
     const clearVerificationCode = (): void => {
       if (!cfg.verificationCode) return;
       cfg.verificationCode = '';
       try { this.saveConfig({ ...this.config, verificationCode: '' } as unknown as PlatformConfig); }
       catch (e) { this.log.warn(`Could not clear the verification code from the config: ${String(e)}`); }
     };
-    const handleVerification = async (): Promise<void> => {
-      const code = cfg.verificationCode?.trim();
-      if (code) {
-        this.log.info(`Ecovacs device verification: confirming the code for ${cfg.email}`);
-        try {
-          await api.verifyDevice(code);
-          clearVerificationCode();
-          this.log.notice('Ecovacs device verification completed: this Matterbridge is now a verified device');
-          this.wssSendSnackbarMessage?.('✅ Ecovacs: device verified', 8000);
-          return;
-        } catch (e) {
-          clearVerificationCode();
-          if (!isInvalidVerificationCode(e)) throw e;
-          this.log.error('Ecovacs device verification: the code is invalid or expired — requesting a new one');
-        }
+    const saveDeviceAuth = (uid: string, accessToken: string): void => {
+      try {
+        fs.writeFileSync(authFile, JSON.stringify({ email: cfg.email, deviceId, uid, accessToken }), 'utf8');
+        fs.chmodSync(authFile, 0o600);
+        deviceAuth = { email: cfg.email, deviceId, uid, accessToken };
+      } catch (e) { this.log.warn(`Could not save the verified device identity: ${String(e)}`); }
+    };
+    const askForCode = async (riskTicket: string): Promise<never> => {
+      const prev = readPending();
+      if (prev && prev.riskTicket && Date.now() - prev.requestedAt < VERIFICATION_RESEND_MS) {
+        // A code was e-mailed a few minutes ago: keep waiting for it instead of sending another.
+        this.log.info('Ecovacs device verification: a code was already e-mailed, waiting for it');
+      } else {
+        const verifyId = await requestRiskCode(api, cfg.email);
+        const pending: PendingVerification = { email: cfg.email, deviceId, riskTicket, verifyId, requestedAt: Date.now() };
+        fs.writeFileSync(pendingFile, JSON.stringify(pending), 'utf8');
+        fs.chmodSync(pendingFile, 0o600);
       }
-      if (Date.now() - lastCodeRequest >= VERIFICATION_RESEND_MS) {
-        await api.requestDeviceVerificationCode();
-        lastCodeRequest = Date.now();
-      }
-      const msg = `Ecovacs requires device verification (error 1013). A code has been e-mailed to ${cfg.email}: ` +
-        `enter it in the plugin settings ("Verification code") and restart the plugin. The code expires after a few minutes.`;
+      const msg = `Ecovacs requires device verification. A code has been e-mailed to ${cfg.email}: ` +
+        `enter it in the plugin settings ("Verification code") and restart the plugin. The code is valid for 24 hours.`;
       this.log.error(msg);
       this.wssSendSnackbarMessage?.('Ecovacs: enter the code e-mailed to you in the plugin settings, then restart', 0);
       throw new VerificationPending(msg);
     };
 
+    const passwordLogin = async (): Promise<void> => {
+      if (String(cfg.countryCode).toUpperCase() === 'CN') {
+        await api.connect(cfg.email, EcoVacsAPI.md5(cfg.password)); // legacy login, unchanged for China
+        return;
+      }
+      // 1. A code entered after an earlier HIGH_RISK login: confirm it with that login's ticket.
+      const code = cfg.verificationCode?.trim();
+      const pending = readPending();
+      if (code && pending) {
+        this.log.info(`Ecovacs device verification: confirming the code for ${cfg.email}`);
+        try {
+          const r = await verifyRiskCode(api, cfg.email, pending.riskTicket, pending.verifyId, code);
+          clearVerificationCode();
+          clearPending();
+          saveDeviceAuth(r.uid, r.accessToken);
+          this.log.notice('Ecovacs device verification completed: this Matterbridge is now a verified device');
+          this.wssSendSnackbarMessage?.('✅ Ecovacs: device verified', 8000);
+          return;
+        } catch (e) {
+          clearVerificationCode();
+          clearPending();
+          this.log.error(`Ecovacs device verification failed (${String((e as Error)?.message ?? e)}) — ` +
+            'the code is wrong or expired: requesting a new one');
+        }
+      } else if (code && !pending) {
+        this.log.warn('A verification code is set but no code request is pending: requesting a new code');
+        clearVerificationCode();
+      }
+      // 2. Password login (login2). A known device logs in; a new one gets HIGH_RISK.
+      try {
+        await login2(api, cfg.email, cfg.password);
+      } catch (e) {
+        if (e instanceof LoginRiskCheckRequired) await askForCode(e.riskTicket);
+        throw e;
+      }
+    };
+
     const authenticate = async (): Promise<void> => {
       if (!deviceAuth) {
-        try {
-          await api.connect(cfg.email, EcoVacsAPI.md5(cfg.password));
-        } catch (e) {
-          if (!isDeviceVerificationRequired(e)) throw e;
-          await handleVerification();
-        }
+        await passwordLogin();
         return;
       }
       api.uid = deviceAuth.uid;

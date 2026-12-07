@@ -36,7 +36,7 @@
     },
     "verificationCode": {
       "title": "Verification code",
-      "description": "Only needed if the log says Ecovacs requires device verification (error 1013): enter the code Ecovacs e-mailed to you, then restart the plugin. It is cleared automatically once used.",
+      "description": "Only needed if the log says Ecovacs requires device verification: enter the code Ecovacs e-mailed to you (valid 24 hours), then restart the plugin. It is cleared automatically once used.",
       "type": "string",
       "default": ""
     },
