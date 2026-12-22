@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.15 — 2026-12-22
+
+- **Pause while returning to the dock (#2)**: pausing the robot on its way back to the dock does stop it (tested on a T30 Omni: Ecovacs keeps state `goCharging` with `motionState: pause`, and Resume continues the return). The plugin still mapped `goCharging` to SeekingCharger, so Apple Home kept showing "returning to dock" and the pause looked ignored. A paused return is now shown as Paused, with Resume available, and Resume shows the robot returning to the dock again instead of briefly cleaning.
+
 ## 0.2.14 — 2026-12-07
 
 - **Device verification works again (#2)**: around 2026-11-28 Ecovacs changed its login. The old device verification (`sendEmailVerifyCode` with `EMAIL_VERIFY_DEVICE`, then `verifyDevice`) now fails with "0003 Parameter error", so new installations could not log in (mrbungle64/ecovacs-deebot.js#610). The plugin now uses the new flow of the Ecovacs app: `login2` with the encrypted e-mail and password; for a new device Ecovacs answers `HIGH_RISK`, the plugin requests an e-mailed code (`EMAIL_LOGIN_RISK_CHECK`) and confirms it with `loginByRiskVerify`. The pending request is kept in `~/.matterbridge/ecovacs-verify-pending.json` across the restart, the code is valid for 24 hours, and the verified identity is saved for later logins. Tested live: login of a new device, e-mailed code, verification, device list, and a second login without a code. China keeps the old login. Already verified installations are not affected.

@@ -252,7 +252,11 @@ function isActiveCleaning(s: number): boolean {
 function rawCleanInfoToOpState(payload: any): number | null {
   // Compound return states missing from the dictionary, e.g. 'goCharging-washing' (the T30
   // leaving a cycle to wash its mops, 2026-11-09 08:44): returning to the dock.
-  if (typeof payload?.state === 'string' && payload.state.startsWith('goCharging')) return OpState.SeekingCharger;
+  // A return paused by the user keeps state 'goCharging' with motionState 'pause' (T30,
+  // 2026-12-22): the robot stands still, so it is Paused, not SeekingCharger.
+  if (typeof payload?.state === 'string' && payload.state.startsWith('goCharging')) {
+    return payload.cleanState?.motionState === 'pause' ? OpState.Paused : OpState.SeekingCharger;
+  }
   if (payload?.state !== 'clean') return null;
   return payload.cleanState?.motionState === 'pause' ? OpState.Paused : OpState.Running;
 }
@@ -999,7 +1003,11 @@ class EcovacsDevice {
       // The hook sets rawCleanState right before this emit: consume it, so it can never be stale.
       const raw = this.rawCleanState;
       this.rawCleanState = null;
-      if (v === undefined && raw !== null) {
+      if (s === OpState.SeekingCharger && raw === OpState.Paused) {
+        // The library says 'returning' for a return the user paused: the robot is not moving.
+        s = OpState.Paused;
+        this.log.info(`[${this.name}] Return to the dock paused`);
+      } else if (v === undefined && raw !== null) {
         s = raw;
         const label = (RvcOperationalState.OperationalState as Record<number, string>)[s] ?? String(s);
         this.log.info(`[${this.name}] CleanReport undefined, raw CleanInfo says ${label}`);
@@ -1287,7 +1295,8 @@ class EcovacsDevice {
 
     this.endpoint.addCommandHandler('RvcOperationalState.resume', async () => {
       this.vacbot?.run('Resume');
-      this.cleanState = OpState.Running;
+      // Resuming a paused return to the dock continues the return, not a cleaning.
+      this.cleanState = this.lastCleanReport === 'returning' ? OpState.SeekingCharger : OpState.Running;
       this.applyState();
     });
 
