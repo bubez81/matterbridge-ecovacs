@@ -418,6 +418,9 @@ class EcovacsDevice {
   private roomsLoaded = false;
   private roomsExpected = 0;
   private matterIdToEcovacsId: Map<number, string> = new Map();
+  /** Ecovacs room the robot is in (from its position), and the ServiceArea.currentArea last pushed. */
+  private robotRoomId: string | null = null;
+  private lastCurrentArea: number | null | undefined = undefined;
   private selectedAreaIds: string[] = [];
 
   // Connection management
@@ -481,6 +484,7 @@ class EcovacsDevice {
     this.endpoint = ep;
     // Reset lastPushed: new endpoint starts at default values, force full re-sync
     this.lastPushed = { opState: -1, batPct: -1, batCharge: -1, runMode: -1 };
+    this.lastCurrentArea = undefined;
     this.lastPushedAreas = '';
     this.sentErrorId = -1;
     this.hasActiveError = false;
@@ -615,6 +619,22 @@ class EcovacsDevice {
         : this.chargeState;
     this.applyError();
     this.scheduleOpState(resolved);
+    this.updateCurrentArea();
+  }
+
+  /** ServiceArea.currentArea: the room the robot is cleaning, or null when it is not cleaning. */
+  private updateCurrentArea(): void {
+    let area: number | null = null;
+    if (this.robotRoomId !== null && isActiveCleaning(this.cleanState)) {
+      for (const [matterId, ecoId] of this.matterIdToEcovacsId) {
+        if (ecoId === this.robotRoomId) { area = matterId; break; }
+      }
+    }
+    if (area === this.lastCurrentArea || !this.endpoint) return;
+    this.lastCurrentArea = area;
+    const name = area === null ? 'none' : (this.rooms.get(this.robotRoomId ?? '') ?? String(area));
+    this.log.info(`[${this.name}] currentArea → ${name}`);
+    void this.endpoint.updateAttribute('ServiceArea', 'currentArea', area, this.log);
   }
 
   // ── Connection ───────────────────────────────────────────────────────────────
@@ -991,6 +1011,18 @@ class EcovacsDevice {
 
   private listenVacbotEvents(): void {
 
+    // Room the robot is in, from its position on the map (needs the map's room outlines, which
+    // the map check loads). Apple Home shows "Travelling" during a room cleaning until
+    // ServiceArea.currentArea names the room being cleaned.
+    this.vacbot.on('DeebotPositionCurrentSpotAreaID', (id: unknown) => {
+      const room = id === undefined || id === null || id === 'unknown' || id === 'void' ? null : String(id);
+      if (room !== this.robotRoomId) {
+        this.robotRoomId = room;
+        this.log.debug(`[${this.name}] Robot position: room ${room ?? 'none'}`);
+      }
+      this.updateCurrentArea();
+    });
+
     this.vacbot.on('CleanReport', (v: string) => {
       if (v !== this.lastCleanReport) this.log.info(`[${this.name}] CleanReport: ${v}`);
       this.lastCleanReport = v;
@@ -1205,6 +1237,7 @@ class EcovacsDevice {
     this.selectedAreaIds = [];
     this.onRoomsChanged?.(updated, mapId);
     void this.endpoint?.updateAttribute('ServiceArea', 'selectedAreas', [], this.log);
+    this.lastCurrentArea = null;
     void this.endpoint?.updateAttribute('ServiceArea', 'currentArea', null, this.log);
     this.updateServiceAreas();
   }

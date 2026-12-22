@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.16 — 2026-12-22
+
+- **Apple Home shows the room being cleaned instead of "Travelling" (#2)**: the plugin never set `ServiceArea.currentArea`, so during a room cleaning Apple Home kept saying "Travelling" / "Moving to the room". It now follows the robot's position on the map (ecovacs-deebot computes the room from the position and the room outlines that the map check loads) and sets `currentArea` while the robot cleans; it is cleared when it stops, returns or docks. Tested on a T30 Omni: Home showed "Moving to the room" while the robot crossed the living room, then "Vacuuming — Cleaning: Kitchen" once it reached the kitchen.
+
 ## 0.2.15 — 2026-12-22
 
 - **Pause while returning to the dock (#2)**: pausing the robot on its way back to the dock does stop it (tested on a T30 Omni: Ecovacs keeps state `goCharging` with `motionState: pause`, and Resume continues the return). The plugin still mapped `goCharging` to SeekingCharger, so Apple Home kept showing "returning to dock" and the pause looked ignored. A paused return is now shown as Paused, with Resume available, and Resume shows the robot returning to the dock again instead of briefly cleaning.
